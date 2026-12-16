@@ -1,0 +1,72 @@
+name: release
+
+# Tag v<version> must match "version" in extension.json. TerminalV reads this repository through
+# the "updateUrl" field of the installed extension (releases/latest/download).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.5.0). Must match version in extension.json'
+        required: true
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TERMINALV_PACKAGES_TOKEN: ${{ secrets.TERMINALV_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check tag matches extension version
+        run: |
+          $manifest = Get-Content extension.json -Raw | ConvertFrom-Json
+          if ("v$($manifest.version)" -ne $env:TAG) { throw "Tag $env:TAG != extension.json version $($manifest.version)" }
+
+      - name: Test
+        run: |
+          dotnet run --project tests/AiLimitsExtension.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+
+      - name: Package
+        run: |
+          $id = 'terminalv.ai-limits'
+          $out = "artifacts/release-$env:TAG"
+          $pkg = "$out/pkg/$id"
+          New-Item -ItemType Directory -Force -Path "$pkg/host" | Out-Null
+          dotnet build host/AiLimitsExtension.csproj -c Release -o "$pkg/host"
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          Copy-Item extension.json $pkg
+          Copy-Item ui $pkg -Recurse
+          $zip = "$out/$id.zip"
+          Compress-Archive -Path $pkg -DestinationPath $zip
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$zip.sha256" -Value "$hash  $id.zip" -Encoding ascii
+          $manifest = Get-Content extension.json -Raw | ConvertFrom-Json
+          [ordered]@{ extensions = @([ordered]@{ id = $manifest.id; version = $manifest.version; asset = "$id.zip"; sha256 = $hash }) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$out/extensions.json" -Encoding utf8
+
+      - name: Create GitHub Release
+        run: |
+          $out = "artifacts/release-$env:TAG"
+          gh release create $env:TAG --verify-tag --title "AI Limits $env:TAG" --generate-notes `
+            "$out/terminalv.ai-limits.zip" "$out/terminalv.ai-limits.zip.sha256" "$out/extensions.json"
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed' }

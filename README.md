@@ -26,18 +26,25 @@
 ## Установка
 
 ```powershell
-TerminalV add-extension https://github.com/XYphrodite/TerminalV/releases/download/<tag>/terminalv.ai-limits.zip
+TerminalV add-extension https://github.com/XYphrodite/terminalv-ai-limits/releases/latest/download/terminalv.ai-limits.zip --replace
 # или локальный zip
-TerminalV add-extension .\terminalv.ai-limits.zip
+TerminalV add-extension .\terminalv.ai-limits.zip --replace
 ```
+
+После первой установки TerminalV (0.9.5+) сам находит новые версии по полю `updateUrl` в `extension.json` — отдельные релизы терминала не нужны.
 
 Либо вручную: распаковать в `%LOCALAPPDATA%\TerminalV\extensions\terminalv.ai-limits\` и включить в настройках.
 
 ## Сборка
 
+Контракт `TerminalV.Extensibility` берётся из NuGet-пакета на GitHub Packages. Для восстановления нужен токен с правом `read:packages` в переменной окружения (см. `nuget.config`):
+
 ```powershell
-dotnet build examples/extensions/terminalv.ai-limits/host/AiLimitsExtension.csproj -c Release -o artifacts/ai-limits-host
-# скопировать extension.json и ui/ в пакет, host/ — из artifacts/ai-limits-host
+$env:TERMINALV_PACKAGES_TOKEN = '<PAT с read:packages>'
+dotnet build host/AiLimitsExtension.csproj -c Release
+dotnet run --project tests/AiLimitsExtension.Tests -c Release
 ```
 
-Workflow `extensions` и release собирают `terminalv.ai-limits.zip`.
+## Релиз
+
+Поднимите `version` в `extension.json`, закоммитьте и запушьте тег `v<version>`. Workflow `release` проверит совпадение тега с версией, прогонит тесты и опубликует `terminalv.ai-limits.zip`, `.sha256` и `extensions.json` в релиз этого репозитория.

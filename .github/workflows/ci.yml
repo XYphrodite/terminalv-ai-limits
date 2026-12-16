@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      TERMINALV_PACKAGES_TOKEN: ${{ secrets.TERMINALV_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build
+        run: |
+          dotnet build host/AiLimitsExtension.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Test
+        run: |
+          dotnet run --project tests/AiLimitsExtension.Tests -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }

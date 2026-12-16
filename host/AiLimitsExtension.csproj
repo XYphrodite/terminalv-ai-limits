@@ -10,13 +10,11 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
-      <_Parameter1>TerminalV.Extensions.Tests</_Parameter1>
+      <_Parameter1>AiLimitsExtension.Tests</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../../src/TerminalV.Extensibility/TerminalV.Extensibility.csproj">
-      <Private>false</Private>
-      <ExcludeAssets>runtime</ExcludeAssets>
-    </ProjectReference>
+    <!-- The contract is shared with the host at runtime (see ExtensionLoadContext), never shipped in the package. -->
+    <PackageReference Include="TerminalV.Extensibility" Version="1.0.0" ExcludeAssets="runtime" />
   </ItemGroup>
 </Project>
