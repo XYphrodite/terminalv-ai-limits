@@ -360,13 +360,199 @@ internal static class Providers
         }
 
         status.Detail = mode is null ? "Авторизация сохранена." : $"Режим авторизации: {mode}";
-        AddCodexLimits(status, now);
+        AddCodexLimits(status, binary, now);
         return status;
     }
 
-    // Codex CLI/app write the latest account rate limits into every rollout as
+    static readonly object CodexGate = new();
+    static CodexQuota? _codexQuota;
+    static bool _codexFetching;
+    static readonly TimeSpan CodexMinInterval = TimeSpan.FromSeconds(60);
+    static readonly TimeSpan CodexStaleAfter = TimeSpan.FromMinutes(30);
+
+    sealed class CodexQuota
+    {
+        public DateTimeOffset FetchedAt { get; init; }
+        public List<LimitWindow> Limits { get; init; } = [];
+        public string? Error { get; init; }
+    }
+
+    static string? FindCodexExe(string configured)
+    {
+        var programs = Path.Combine(LocalApp, "Programs", "OpenAI", "Codex", "bin", "codex.exe");
+        if (Exists(programs)) return programs;
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                var candidate = Path.Combine(dir.Trim(), "codex.exe");
+                if (Exists(candidate)) return candidate;
+            }
+            catch { }
+        }
+        return Exists(configured) ? configured : null;
+    }
+
+    // Live account limits come from `codex app-server` (account/rateLimits/read): the same numbers
+    // the Codex UI shows. The rollout snapshot below is only a fallback and can be hours old.
+    static void AddCodexLimits(ServiceStatus status, string configuredBinary, DateTimeOffset now)
+    {
+        var exe = FindCodexExe(configuredBinary);
+        if (exe is not null && !status.Installed)
+        {
+            status.Installed = true;
+            status.Path = exe;
+        }
+
+        CodexQuota? cached;
+        var start = false;
+        lock (CodexGate)
+        {
+            cached = _codexQuota;
+            if (exe is not null && !_codexFetching && (cached is null || now - cached.FetchedAt >= CodexMinInterval))
+                start = _codexFetching = true;
+        }
+        if (start) _ = Task.Run(() => FetchCodexQuota(exe!));
+
+        if (cached is { Limits.Count: > 0 })
+        {
+            status.Limits.AddRange(cached.Limits);
+            status.LimitsStale = now - cached.FetchedAt > CodexStaleAfter;
+            if (status.LimitsStale)
+                status.Detail = $"Кэш лимитов устарел: {(int)(now - cached.FetchedAt).TotalMinutes}м назад.";
+            return;
+        }
+
+        AddCodexSnapshotLimits(status, now);
+        if (status.Limits.Count == 0 && cached?.Error is { } error)
+            status.Detail = $"{status.Detail} · {error}";
+    }
+
+    static void FetchCodexQuota(string exe)
+    {
+        CodexQuota result;
+        try
+        {
+            result = RunCodexQuota(exe).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            result = new CodexQuota { FetchedAt = DateTimeOffset.UtcNow, Error = ex.Message };
+        }
+        lock (CodexGate)
+        {
+            _codexQuota = result.Limits.Count == 0 && _codexQuota is { Limits.Count: > 0 } previous
+                ? new CodexQuota { FetchedAt = previous.FetchedAt, Limits = previous.Limits, Error = result.Error }
+                : result;
+            _codexFetching = false;
+        }
+        try { AgyUpdated?.Invoke(); } catch { }
+    }
+
+    static async Task<CodexQuota> RunCodexQuota(string exe)
+    {
+        var info = new ProcessStartInfo(exe)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardInputEncoding = new UTF8Encoding(false)
+        };
+        info.ArgumentList.Add("app-server");
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить codex.");
+        try
+        {
+            _ = process.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await process.StandardInput.WriteLineAsync("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"terminalv-ai-limits\",\"version\":\"1\"}}}");
+            await process.StandardInput.FlushAsync();
+            var requested = false;
+            string? error = null;
+            try
+            {
+                while (true)
+                {
+                    var line = await process.StandardOutput.ReadLineAsync(cts.Token);
+                    if (line is null) break;
+                    if (!line.TrimStart().StartsWith('{')) continue;
+                    JsonElement root;
+                    try { using var doc = JsonDocument.Parse(line); root = doc.RootElement.Clone(); }
+                    catch { continue; }
+                    if (!root.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.Number
+                        || !idProp.TryGetInt32(out var id)) continue;
+                    if (id == 1 && !requested)
+                    {
+                        requested = true;
+                        await process.StandardInput.WriteLineAsync("{\"method\":\"initialized\"}");
+                        await process.StandardInput.WriteLineAsync("{\"id\":2,\"method\":\"account/rateLimits/read\"}");
+                        await process.StandardInput.FlushAsync();
+                    }
+                    else if (id == 2)
+                    {
+                        if (root.TryGetProperty("result", out var res))
+                            return ParseCodexQuota(res, DateTimeOffset.UtcNow);
+                        error = root.TryGetProperty("error", out var err) ? StringProp(err, "message") : null;
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                error = "Codex не ответил за 20 с.";
+            }
+            return new CodexQuota { FetchedAt = DateTimeOffset.UtcNow, Error = error ?? "codex app-server не вернул лимиты." };
+        }
+        finally
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+        }
+    }
+
+    static CodexQuota ParseCodexQuota(JsonElement result, DateTimeOffset now)
+    {
+        var limits = new List<LimitWindow>();
+        if (result.TryGetProperty("rateLimits", out var rl) && rl.ValueKind == JsonValueKind.Object)
+        {
+            AddCodexAppWindow(limits, rl, "primary");
+            AddCodexAppWindow(limits, rl, "secondary");
+        }
+        return new CodexQuota
+        {
+            FetchedAt = now,
+            Limits = limits,
+            Error = limits.Count == 0 ? "Codex не вернул окон лимитов." : null
+        };
+    }
+
+    static void AddCodexAppWindow(List<LimitWindow> limits, JsonElement rateLimits, string key)
+    {
+        if (!rateLimits.TryGetProperty(key, out var w) || w.ValueKind != JsonValueKind.Object) return;
+        long? minutes = w.TryGetProperty("windowDurationMins", out var wm) && wm.TryGetInt64(out var m) ? m : null;
+        var limit = new LimitWindow { Id = "codex_" + key, Title = CodexWindowTitle(minutes) };
+        if (w.TryGetProperty("usedPercent", out var up) && up.ValueKind == JsonValueKind.Number && up.TryGetDouble(out var pct))
+            limit.UsedPercent = pct;
+        if (w.TryGetProperty("resetsAt", out var ra) && ra.ValueKind == JsonValueKind.Number
+            && ra.TryGetInt64(out var seconds) && seconds > 0)
+            limit.ResetsAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+        limits.Add(limit);
+    }
+
+    static string CodexWindowTitle(long? minutes) => minutes switch
+    {
+        null => "Codex",
+        300 => "5 часов",
+        10080 => "7 дней",
+        { } m when m % 1440 == 0 => $"{m / 1440} дн.",
+        { } m when m % 60 == 0 => $"{m / 60} ч",
+        { } m => $"{m} мин"
+    };
+
+    // Fallback: Codex CLI/app write the latest account rate limits into every rollout as
     // event_msg/token_count -> payload.rate_limits {primary, secondary}. Read the newest snapshot.
-    static void AddCodexLimits(ServiceStatus status, DateTimeOffset now)
+    static void AddCodexSnapshotLimits(ServiceStatus status, DateTimeOffset now)
     {
         try
         {
@@ -382,6 +568,12 @@ internal static class Providers
                 {
                     AddCodexWindow(status, primary, "codex_primary");
                     AddCodexWindow(status, secondary, "codex_secondary");
+                    var age = now - new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero);
+                    if (age > CodexStaleAfter)
+                    {
+                        status.LimitsStale = true;
+                        status.Detail = $"{status.Detail} · Снимок лимитов устарел: {(int)age.TotalMinutes}м назад.";
+                    }
                     return;
                 }
             }
