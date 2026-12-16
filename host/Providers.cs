@@ -662,8 +662,11 @@ internal static class Providers
             JsonElement? billingResult = null;
             JsonElement? authResult = null;
             string? rpcError = null;
+            bool billingDone = false, authDone = false;
 
-            while (!cts.IsCancellationRequested && (billingResult is null || authResult is null))
+            try
+            {
+            while (!cts.IsCancellationRequested && !(billingDone && authDone))
             {
                 var line = await process.StandardOutput.ReadLineAsync(cts.Token);
                 if (line is null) break;
@@ -678,17 +681,28 @@ internal static class Providers
 
                     if (id == 2)
                     {
+                        billingDone = true;
                         if (root.TryGetProperty("result", out var res))
                             billingResult = res.Clone();
                         else if (root.TryGetProperty("error", out var err))
-                            rpcError = StringProp(err, "message") ?? "Ошибка получения биллинга Grok.";
+                            rpcError = StringProp(err, "message") is { } m
+                                ? (m.Contains("Authentication required", StringComparison.OrdinalIgnoreCase)
+                                    ? "Нужна подписка SuperGrok или вход в аккаунт с подпиской." : m)
+                                : "Ошибка получения биллинга Grok.";
                     }
-                    else if (id == 3 && root.TryGetProperty("result", out var res))
+                    else if (id == 3)
                     {
-                        authResult = res.Clone();
+                        authDone = true;
+                        if (root.TryGetProperty("result", out var res))
+                            authResult = res.Clone();
                     }
                 }
                 catch { }
+            }
+            }
+            catch (OperationCanceledException)
+            {
+                rpcError ??= "Grok не ответил за 20 с.";
             }
 
             return ParseGrokQuota(billingResult, authResult, rpcError, now);
