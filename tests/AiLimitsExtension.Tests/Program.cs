@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using AiLimits;
 
 // Moved from the TerminalV repository (tests/TerminalV.Extensions.Tests) when AI Limits got its own repo.
@@ -93,6 +94,35 @@ try
             Providers.AgyUpdated -= OnUpdate;
             Providers.ResetAgyForTests();
         }
+    });
+
+    Check("grok billing avoids synthetic 0% on Free tier without usage fields, keeps 0% on paid tiers", () =>
+    {
+        var now = DateTimeOffset.Parse("2026-12-16T22:36:00+00:00");
+        using var authDoc = JsonDocument.Parse("""{"email":"user@example.com"}""");
+        using var freeDoc = JsonDocument.Parse("""
+            {"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-17T00:00:00+00:00"},"onDemandCap":{"val":0},"onDemandUsed":{"val":0}},"subscription_tier":"Free"}
+            """);
+        var free = Providers.ParseGrokQuota(freeDoc.RootElement, authDoc.RootElement, null, now);
+        Assert(free.QuotaUnavailable && free.Error is null && free.Limits.Count == 0,
+            "Free tier without usage fields must not synthesize a 0% limit bar");
+        Assert(free.SubscriptionTier == "Free" && free.Email == "user@example.com", "Expected Free tier and email");
+        var detail = Providers.FormatGrokUnavailable(free, now);
+        Assert(detail == "счётчик лимита недоступен · сброс через 1ч 24м", $"Unexpected detail: {detail}");
+
+        using var paidDoc = JsonDocument.Parse("""
+            {"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-17T00:00:00+00:00"}},"subscription_tier":"SuperGrok"}
+            """);
+        var paid = Providers.ParseGrokQuota(paidDoc.RootElement, authDoc.RootElement, null, now);
+        Assert(!paid.QuotaUnavailable && paid.Limits.Count == 1 && paid.Limits[0].UsedPercent == 0,
+            "Paid tier with omitted 0.0 creditUsagePercent must still report 0%");
+
+        using var freeWithPctDoc = JsonDocument.Parse("""
+            {"config":{"creditUsagePercent":42.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-17T00:00:00+00:00"}},"subscription_tier":"Free"}
+            """);
+        var freeWithPct = Providers.ParseGrokQuota(freeWithPctDoc.RootElement, authDoc.RootElement, null, now);
+        Assert(!freeWithPct.QuotaUnavailable && freeWithPct.Limits.Count == 1 && freeWithPct.Limits[0].UsedPercent == 42.5,
+            "Free tier with explicit creditUsagePercent must render the real bar");
     });
 
     Console.WriteLine($"Passed {checks} AI Limits checks.");

@@ -684,12 +684,14 @@ internal static class Providers
     static readonly TimeSpan GrokMinInterval = TimeSpan.FromSeconds(60);
     static readonly TimeSpan GrokStaleAfter = TimeSpan.FromMinutes(30);
 
-    sealed class GrokQuota
+    internal sealed class GrokQuota
     {
         public DateTimeOffset FetchedAt { get; init; }
         public string? Email { get; init; }
         public string? SubscriptionTier { get; init; }
         public List<LimitWindow> Limits { get; init; } = [];
+        public DateTimeOffset? ResetsAt { get; init; }
+        public bool QuotaUnavailable { get; init; }
         public string? Error { get; init; }
     }
 
@@ -759,8 +761,8 @@ internal static class Providers
         }
         if (cached.Limits.Count == 0)
         {
-            var err = cached.Error ?? "Лимиты недоступны.";
-            status.Detail = verLabel is null ? err : $"{verLabel} · {err}";
+            var msg = FormatGrokUnavailable(cached, now);
+            status.Detail = verLabel is null ? msg : $"{verLabel} · {msg}";
             return status;
         }
 
@@ -802,7 +804,9 @@ internal static class Providers
         }
         lock (GrokGate)
         {
-            if (result.Limits.Count == 0 && _grokQuota is { Limits.Count: > 0 } previous)
+            // Keep previous valid limits only on a transient poll error, not when the account
+            // returned a clean response without numeric quotas (e.g. switched to Free tier).
+            if (result.Limits.Count == 0 && result.Error is not null && _grokQuota is { Limits.Count: > 0 } previous)
             {
                 _grokQuota = new GrokQuota
                 {
@@ -905,7 +909,28 @@ internal static class Providers
         }
     }
 
-    static GrokQuota ParseGrokQuota(JsonElement? billingResult, JsonElement? authResult, string? rpcError, DateTimeOffset now)
+    internal static string FormatGrokUnavailable(GrokQuota quota, DateTimeOffset now)
+    {
+        if (quota.QuotaUnavailable)
+        {
+            var reset = FormatReset(quota.ResetsAt, now);
+            return reset is null
+                ? "счётчик лимита недоступен"
+                : $"счётчик лимита недоступен · сброс {reset}";
+        }
+        return quota.Error ?? "Лимиты недоступны.";
+    }
+
+    static string? FormatReset(DateTimeOffset? resetsAt, DateTimeOffset now)
+    {
+        if (resetsAt is not { } r || r <= now) return null;
+        var diff = r - now;
+        var h = (int)diff.TotalHours;
+        var m = diff.Minutes;
+        return h > 0 ? $"через {h}ч {m}м" : $"через {m}м";
+    }
+
+    internal static GrokQuota ParseGrokQuota(JsonElement? billingResult, JsonElement? authResult, string? rpcError, DateTimeOffset now)
     {
         string? email = authResult is { ValueKind: JsonValueKind.Object } auth
             ? StringProp(auth, "email")
@@ -922,7 +947,9 @@ internal static class Providers
         }
 
         var tier = StringProp(billing, "subscription_tier") ?? StringProp(billing, "subscriptionTier");
+        var isFreeTier = string.Equals(tier, "Free", StringComparison.OrdinalIgnoreCase);
         var limits = new List<LimitWindow>();
+        DateTimeOffset? periodResetsAt = null;
 
         if (billing.TryGetProperty("config", out var config) && config.ValueKind == JsonValueKind.Object)
         {
@@ -939,6 +966,7 @@ internal static class Providers
                 };
                 resetsAt = ParseDate(StringProp(currentPeriod, "end")) ?? resetsAt;
             }
+            periodResetsAt = resetsAt;
 
             double? usedPercent = null;
             if (config.TryGetProperty("creditUsagePercent", out var cup) && cup.ValueKind == JsonValueKind.Number
@@ -954,11 +982,12 @@ internal static class Providers
             if (usedPercent is null && usedDollars is double u && limitDollars is double l && l > 0)
                 usedPercent = Math.Round(u / l * 100.0, 1);
 
-            // Proto3 JSON omits creditUsagePercent when it equals 0.0.
+            // Proto3 JSON omits creditUsagePercent when it equals 0.0 on paid plans,
+            // whereas the Free tier omits usage/limit fields because xAI does not expose a counter.
             var hasPeriod = resetsAt is not null
                 || config.TryGetProperty("currentPeriod", out _)
                 || !string.IsNullOrWhiteSpace(tier);
-            if (usedPercent is null && hasPeriod)
+            if (usedPercent is null && hasPeriod && !isFreeTier)
                 usedPercent = 0;
 
             if (usedPercent is not null || limitDollars > 0)
@@ -988,6 +1017,18 @@ internal static class Providers
                     ResetsAt = resetsAt
                 });
             }
+        }
+
+        if (limits.Count == 0 && isFreeTier && rpcError is null)
+        {
+            return new GrokQuota
+            {
+                FetchedAt = now,
+                Email = email,
+                SubscriptionTier = tier,
+                ResetsAt = periodResetsAt,
+                QuotaUnavailable = true
+            };
         }
 
         return limits.Count == 0
