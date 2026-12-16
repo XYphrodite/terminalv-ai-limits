@@ -360,7 +360,95 @@ internal static class Providers
         }
 
         status.Detail = mode is null ? "Авторизация сохранена." : $"Режим авторизации: {mode}";
+        AddCodexLimits(status, now);
         return status;
+    }
+
+    // Codex CLI/app write the latest account rate limits into every rollout as
+    // event_msg/token_count -> payload.rate_limits {primary, secondary}. Read the newest snapshot.
+    static void AddCodexLimits(ServiceStatus status, DateTimeOffset now)
+    {
+        try
+        {
+            var dir = Path.Combine(Home, ".codex", "sessions");
+            if (!Directory.Exists(dir)) return;
+            var files = new DirectoryInfo(dir)
+                .EnumerateFiles("rollout-*.jsonl", SearchOption.AllDirectories)
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Take(20);
+            foreach (var file in files)
+            {
+                if (TryReadCodexSnapshot(file.FullName, out var primary, out var secondary))
+                {
+                    AddCodexWindow(status, primary, "codex_primary");
+                    AddCodexWindow(status, secondary, "codex_secondary");
+                    return;
+                }
+            }
+        }
+        catch { /* limits are best-effort */ }
+    }
+
+    static bool TryReadCodexSnapshot(string path, out JsonElement? primary, out JsonElement? secondary)
+    {
+        primary = secondary = null;
+        const int tail = 1 << 20;
+        string text;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var start = Math.Max(0, stream.Length - tail);
+            stream.Seek(start, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            text = reader.ReadToEnd();
+        }
+        var lines = text.Split('\n');
+        for (var i = lines.Length - 1; i >= 0; i--)
+        {
+            var line = lines[i];
+            if (!line.Contains("\"rate_limits\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (!doc.RootElement.TryGetProperty("payload", out var payload)
+                    || payload.ValueKind != JsonValueKind.Object
+                    || !payload.TryGetProperty("rate_limits", out var rl)
+                    || rl.ValueKind != JsonValueKind.Object) continue;
+                var id = StringProp(rl, "limit_id");
+                if (id is not null && id != "codex") continue;
+                JsonElement? p = rl.TryGetProperty("primary", out var pe) && pe.ValueKind == JsonValueKind.Object ? pe.Clone() : null;
+                JsonElement? s = rl.TryGetProperty("secondary", out var se) && se.ValueKind == JsonValueKind.Object ? se.Clone() : null;
+                if (p is null && s is null) continue;
+                primary = p;
+                secondary = s;
+                return true;
+            }
+            catch { /* partial first line of the tail, or malformed */ }
+        }
+        return false;
+    }
+
+    static void AddCodexWindow(ServiceStatus status, JsonElement? window, string id)
+    {
+        if (window is not { } w) return;
+        var limit = new LimitWindow { Id = id, Title = "Codex" };
+        if (w.TryGetProperty("window_minutes", out var wm) && wm.TryGetInt64(out var minutes))
+        {
+            limit.Title = minutes switch
+            {
+                300 => "5 часов",
+                10080 => "7 дней",
+                _ when minutes % 1440 == 0 => $"{minutes / 1440} дн.",
+                _ when minutes % 60 == 0 => $"{minutes / 60} ч",
+                _ => $"{minutes} мин"
+            };
+        }
+        if (w.TryGetProperty("used_percent", out var up) && up.ValueKind == JsonValueKind.Number
+            && up.TryGetDouble(out var percent))
+            limit.UsedPercent = percent;
+        if (w.TryGetProperty("resets_at", out var ra) && ra.ValueKind == JsonValueKind.Number
+            && ra.TryGetInt64(out var seconds) && seconds > 0)
+            limit.ResetsAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+        status.Limits.Add(limit);
     }
 
     static JsonElement? ParseJwtPayload(string? token)
