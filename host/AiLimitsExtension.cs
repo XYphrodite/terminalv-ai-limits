@@ -21,6 +21,7 @@ public sealed class AiLimitsExtension : ITerminalVExtension
         _context = context;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         _overrides = LoadOverrides(context);
+        Providers.UseStorage(context.Storage);
         if (int.TryParse(context.Storage.Get("intervalSeconds"), out var interval) && interval >= 30)
             _intervalSeconds = interval;
         _snapshot = Providers.Collect(_overrides);
@@ -196,6 +197,7 @@ public sealed class AiLimitsExtension : ITerminalVExtension
             try { CloseMimoLoginWindow(); } catch { }
         }
         Providers.AgyUpdated -= OnAgyUpdated;
+        Providers.UseStorage(null);
         await _stop.CancelAsync();
         try { await _loop; } catch { /* loop logs its own errors */ }
         _stop.Dispose();

@@ -24,7 +24,7 @@ function percentClass(value) {
 }
 
 function activeLimits(service) {
-  if (!service?.authenticated || service.authOk === false || service.limitsStale) return [];
+  if (!service?.authenticated || service.authOk === false) return [];
   return (service.limits ?? []).filter(isActiveLimit);
 }
 
@@ -63,12 +63,13 @@ export function serviceTone(service) {
   if (!service.installed) return "missing";
   if (service.authenticated && service.authOk === false) return "expired";
   if (!service.authenticated) return "unauth";
+  if (service.limitsStale) return "warn";
   const active = activeLimits(service);
   if (active.length === 0) return "ok";
   if (isServiceExhausted(service)) return "exhausted";
   const maxPct = Math.max(0, ...active.map(l => l.usedPercent ?? 0));
   if (maxPct >= 85 || hasPartialLimit(service)) return "limited";
-  if (maxPct >= 60 || service.limitsStale) return "warn";
+  if (maxPct >= 60) return "warn";
   return "ok";
 }
 
@@ -182,6 +183,7 @@ export async function activate(api) {
     .ai-dot.missing { background: transparent; border: 1.5px dashed var(--muted, #8b98a8); opacity: 0.4; }
     .ai-meta { opacity: 0.75; overflow-wrap: anywhere; }
     .ai-meta.ai-stale { color: #e2b93b; opacity: 1; }
+    .ai-card-stale .ai-limit-row { opacity: 0.72; }
     .ai-limit-row { display: grid; gap: 2px; }
     .ai-limit-label { display: flex; justify-content: space-between; gap: 8px; opacity: 0.85; }
     .ai-bar {
@@ -286,7 +288,7 @@ export async function activate(api) {
 
   function renderCard(service) {
     const card = doc.createElement("section");
-    card.className = "ai-card";
+    card.className = service.limitsStale ? "ai-card ai-card-stale" : "ai-card";
 
     const head = doc.createElement("div");
     head.className = "ai-card-head";

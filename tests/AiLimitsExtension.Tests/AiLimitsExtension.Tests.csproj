@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../host/AiLimitsExtension.csproj" />
+    <!-- Host excludes the contract at runtime (provided by TerminalV), so the test runner brings it explicitly. -->
+    <PackageReference Include="TerminalV.Extensibility" Version="1.0.0" />
   </ItemGroup>
 </Project>

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
+using TerminalV.Extensibility;
 
 namespace AiLimits;
 
@@ -200,7 +201,7 @@ internal static class Providers
                 status.AuthOk = false;
                 status.Detail += " Авторизация не подтверждена — нужен `claude login`.";
             }
-            if (!status.AuthOk || status.LimitsStale)
+            if (!status.AuthOk)
                 status.Limits.Clear();
             else
                 status.Limits.RemoveAll(l => l.ResetsAt is { } r && r <= now);
@@ -285,10 +286,7 @@ internal static class Providers
                 if (status.LimitsStale)
                     status.Detail = $"Кэш лимитов устарел: {(int)age.TotalHours}ч {age.Minutes}м назад.";
             }
-            if (status.LimitsStale)
-                status.Limits.Clear();
-            else
-                status.Limits.RemoveAll(l => l.ResetsAt is { } r && r <= now);
+            status.Limits.RemoveAll(l => l.ResetsAt is { } r && r <= now);
         }
         else
         {
@@ -419,7 +417,7 @@ internal static class Providers
             status.Limits.AddRange(cached.Limits);
             status.LimitsStale = now - cached.FetchedAt > CodexStaleAfter;
             if (status.LimitsStale)
-                status.Detail = $"Кэш лимитов устарел: {(int)(now - cached.FetchedAt).TotalMinutes}м назад.";
+                status.Detail = $"Кэш лимитов устарел: {FormatAge(now - cached.FetchedAt)} назад.";
             return;
         }
 
@@ -572,7 +570,7 @@ internal static class Providers
                     if (age > CodexStaleAfter)
                     {
                         status.LimitsStale = true;
-                        status.Detail = $"{status.Detail} · Снимок лимитов устарел: {(int)age.TotalMinutes}м назад.";
+                        status.Detail = $"{status.Detail} · Снимок лимитов устарел: {FormatAge(age)} назад.";
                     }
                     return;
                 }
@@ -770,7 +768,9 @@ internal static class Providers
         var age = now - cached.FetchedAt;
         status.LimitsStale = age > GrokStaleAfter;
         var detail = status.LimitsStale
-            ? $"Кэш лимитов устарел: {(int)age.TotalMinutes}м назад."
+            ? cached.Error is null
+                ? $"Кэш лимитов устарел: {FormatAge(age)} назад."
+                : $"Кэш лимитов устарел: {FormatAge(age)} назад ({cached.Error})."
             : cached.Error is null
                 ? "Лимиты из `grok agent`"
                 : $"Лимиты из `grok agent` (ошибка обновления: {cached.Error})";
@@ -802,6 +802,7 @@ internal static class Providers
         {
             result = new GrokQuota { FetchedAt = DateTimeOffset.UtcNow, Error = ex.Message };
         }
+        GrokQuota stored;
         lock (GrokGate)
         {
             // Keep previous valid limits only on a transient poll error, not when the account
@@ -821,8 +822,13 @@ internal static class Providers
             {
                 _grokQuota = result;
             }
+            stored = _grokQuota;
             _grokFetching = false;
         }
+        if (result.Limits.Count > 0)
+            SaveCachedQuota("cache.grok", stored.FetchedAt, stored.Limits, stored.Email, stored.SubscriptionTier);
+        else if (result.Error is null)
+            ClearCachedQuota("cache.grok");
         try { AgyUpdated?.Invoke(); } catch { }
     }
 
@@ -1084,14 +1090,102 @@ internal static class Providers
         public string? Error { get; init; }
     }
 
+    static IExtensionStorage? _storage;
+
+    sealed class CachedQuotaSnapshot
+    {
+        public DateTimeOffset FetchedAt { get; set; }
+        public string? Email { get; set; }
+        public string? SubscriptionTier { get; set; }
+        public List<LimitWindow> Limits { get; set; } = [];
+    }
+
+    internal static void UseStorage(IExtensionStorage? storage)
+    {
+        _storage = storage;
+        if (storage is null) return;
+        if (LoadCachedQuota(storage, "cache.agy") is { Limits.Count: > 0 } agySnap)
+        {
+            lock (AgyGate)
+            {
+                _agyQuota ??= new AgyQuota { FetchedAt = agySnap.FetchedAt, Limits = agySnap.Limits };
+            }
+        }
+        if (LoadCachedQuota(storage, "cache.grok") is { Limits.Count: > 0 } grokSnap)
+        {
+            lock (GrokGate)
+            {
+                _grokQuota ??= new GrokQuota
+                {
+                    FetchedAt = grokSnap.FetchedAt,
+                    Email = grokSnap.Email,
+                    SubscriptionTier = grokSnap.SubscriptionTier,
+                    Limits = grokSnap.Limits
+                };
+            }
+        }
+    }
+
+    static CachedQuotaSnapshot? LoadCachedQuota(IExtensionStorage storage, string key)
+    {
+        try
+        {
+            var raw = storage.Get(key);
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return JsonSerializer.Deserialize<CachedQuotaSnapshot>(raw, Json.Options);
+        }
+        catch { return null; }
+    }
+
+    static void SaveCachedQuota(string key, DateTimeOffset fetchedAt, List<LimitWindow> limits,
+        string? email = null, string? tier = null)
+    {
+        var storage = _storage;
+        if (storage is null || limits.Count == 0) return;
+        try
+        {
+            var snap = new CachedQuotaSnapshot
+            {
+                FetchedAt = fetchedAt,
+                Email = email,
+                SubscriptionTier = tier,
+                Limits = limits
+            };
+            storage.Set(key, JsonSerializer.Serialize(snap, Json.Options));
+        }
+        catch { /* persistence is best-effort */ }
+    }
+
+    static void ClearCachedQuota(string key)
+    {
+        var storage = _storage;
+        if (storage is null) return;
+        try { storage.Set(key, null); }
+        catch { }
+    }
+
+    static string FormatAge(TimeSpan age) => age.TotalHours >= 1
+        ? $"{(int)age.TotalHours}ч {age.Minutes}м"
+        : $"{Math.Max(0, (int)age.TotalMinutes)}м";
+
     internal static void ResetAgyForTests()
     {
+        _storage = null;
         lock (AgyGate)
         {
             _agyQuota = null;
             _agyFetching = false;
             _agyNextAttemptAt = DateTimeOffset.MinValue;
             _agyFailureCount = 0;
+        }
+    }
+
+    internal static void ResetGrokForTests()
+    {
+        lock (GrokGate)
+        {
+            _grokQuota = null;
+            _grokFetching = false;
         }
     }
 
@@ -1132,9 +1226,9 @@ internal static class Providers
             status.Detail = "Загрузка лимитов…";
             return status;
         }
-        if (cached.Limits.Count == 0)
+        if (cached.Limits.Count == 0 || cached.AuthRequired)
         {
-            status.LimitsStale = cached.Error is not null;
+            status.LimitsStale = !cached.AuthRequired && cached.Error is not null;
             status.Detail = cached.Error ?? "Лимиты недоступны.";
             return status;
         }
@@ -1142,10 +1236,12 @@ internal static class Providers
         var age = now - cached.FetchedAt;
         status.LimitsStale = age > AgyStaleAfter;
         status.Detail = status.LimitsStale
-            ? $"Кэш лимитов устарел: {(int)age.TotalMinutes}м назад."
+            ? cached.Error is null
+                ? $"Кэш лимитов устарел: {FormatAge(age)} назад."
+                : $"Кэш лимитов устарел: {FormatAge(age)} назад ({cached.Error})."
             : cached.Error is null
                 ? "Лимиты из `agy /usage`"
-                : $"Лимиты из `agy /usage` (последнее обновление не удалось: {cached.Error})";
+                : $"Лимиты из `agy /usage` (ошибка обновления: {cached.Error})";
         return status;
     }
 
@@ -1197,6 +1293,8 @@ internal static class Providers
             _agyNextAttemptAt = finishedAt + ComputeAgyCooldown(result, _agyFailureCount);
             _agyFetching = false;
         }
+        if (result.Limits.Count > 0)
+            SaveCachedQuota("cache.agy", result.FetchedAt, result.Limits);
         try { AgyUpdated?.Invoke(); } catch { /* listener errors must not break the fetch */ }
     }
 
@@ -1501,55 +1599,74 @@ internal static class Providers
                     : "agy /usage не вернул JSON.";
             return new AgyQuota { FetchedAt = now, Error = msg };
         }
-        using var doc = JsonDocument.Parse(output[start..]);
-        var root = doc.RootElement;
-        if (!root.TryGetProperty("command", out var command)
-            || !command.TryGetProperty("data", out var data)
-            || !data.TryGetProperty("groups", out var groups)
-            || groups.ValueKind != JsonValueKind.Array)
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(output[start..]); }
+        catch (JsonException)
         {
-            var response = StringProp(root, "response");
-            var authRequired = LooksLikeAgyAuthPrompt(response);
+            var errLine = FirstNonEmptyLine(stderr) ?? FirstNonEmptyLine(output);
             return new AgyQuota
             {
                 FetchedAt = now,
-                AuthRequired = authRequired,
-                Error = authRequired
-                    ? "Нужен вход в agy (выполните `agy login`)."
-                    : string.IsNullOrWhiteSpace(response) ? "Лимиты agy недоступны (нужен вход в agy?)." : response.Trim()
+                Error = string.IsNullOrWhiteSpace(errLine) ? "agy /usage вернул некорректный JSON." : errLine
             };
         }
-
-        var limits = new List<LimitWindow>();
-        foreach (var group in groups.EnumerateArray())
+        using (doc)
         {
-            var groupName = ShortGroupName(StringProp(group, "name"));
-            if (!group.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array)
-                continue;
-            foreach (var bucket in buckets.EnumerateArray())
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("command", out var command)
+                || !command.TryGetProperty("data", out var data)
+                || !data.TryGetProperty("groups", out var groups)
+                || groups.ValueKind != JsonValueKind.Array)
             {
-                var window = StringProp(bucket, "window");
-                var windowTitle = window switch
+                var jsonError = StringProp(root, "error");
+                var response = StringProp(root, "response");
+                var detail = !string.IsNullOrWhiteSpace(jsonError) ? jsonError
+                    : !string.IsNullOrWhiteSpace(response) ? response
+                    : FirstNonEmptyLine(stderr);
+                var authRequired = LooksLikeAgyAuthPrompt(detail);
+                return new AgyQuota
                 {
-                    "5h" => "5 часов",
-                    "weekly" => "7 дней",
-                    _ => window ?? StringProp(bucket, "name") ?? "лимит"
+                    FetchedAt = now,
+                    AuthRequired = authRequired,
+                    Error = authRequired
+                        ? "Нужен вход в agy (выполните `agy login`)."
+                        : !string.IsNullOrWhiteSpace(detail) ? detail.Trim()
+                        : exitCode != 0 ? $"agy /usage завершился с кодом {exitCode}."
+                        : "Лимиты agy недоступны."
                 };
-                var limit = new LimitWindow
-                {
-                    Id = StringProp(bucket, "id") ?? $"{groupName}-{window}",
-                    Title = string.IsNullOrEmpty(groupName) ? windowTitle : $"{groupName} · {windowTitle}",
-                    ResetsAt = ParseDate(StringProp(bucket, "reset_time"))
-                };
-                if (bucket.TryGetProperty("remaining_fraction", out var remaining)
-                    && remaining.ValueKind == JsonValueKind.Number && remaining.TryGetDouble(out var fraction))
-                    limit.UsedPercent = Math.Round(Math.Clamp(1 - fraction, 0, 1) * 100, 1);
-                limits.Add(limit);
             }
+
+            var limits = new List<LimitWindow>();
+            foreach (var group in groups.EnumerateArray())
+            {
+                var groupName = ShortGroupName(StringProp(group, "name"));
+                if (!group.TryGetProperty("buckets", out var buckets) || buckets.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (var bucket in buckets.EnumerateArray())
+                {
+                    var window = StringProp(bucket, "window");
+                    var windowTitle = window switch
+                    {
+                        "5h" => "5 часов",
+                        "weekly" => "7 дней",
+                        _ => window ?? StringProp(bucket, "name") ?? "лимит"
+                    };
+                    var limit = new LimitWindow
+                    {
+                        Id = StringProp(bucket, "id") ?? $"{groupName}-{window}",
+                        Title = string.IsNullOrEmpty(groupName) ? windowTitle : $"{groupName} · {windowTitle}",
+                        ResetsAt = ParseDate(StringProp(bucket, "reset_time"))
+                    };
+                    if (bucket.TryGetProperty("remaining_fraction", out var remaining)
+                        && remaining.ValueKind == JsonValueKind.Number && remaining.TryGetDouble(out var fraction))
+                        limit.UsedPercent = Math.Round(Math.Clamp(1 - fraction, 0, 1) * 100, 1);
+                    limits.Add(limit);
+                }
+            }
+            return limits.Count == 0
+                ? new AgyQuota { FetchedAt = now, Error = "agy /usage вернул пустой список лимитов." }
+                : new AgyQuota { FetchedAt = now, Limits = limits };
         }
-        return limits.Count == 0
-            ? new AgyQuota { FetchedAt = now, Error = "agy /usage вернул пустой список лимитов." }
-            : new AgyQuota { FetchedAt = now, Limits = limits };
     }
 
     static string ShortGroupName(string? name)
@@ -1710,9 +1827,8 @@ internal static class Providers
             status.Limits.AddRange(cached.Limits.Where(l => l.ResetsAt is null || l.ResetsAt > now));
             var age = now - cached.FetchedAt;
             status.LimitsStale = age > MimoStaleAfter;
-            if (status.LimitsStale) status.Limits.Clear();
             status.Detail = status.LimitsStale
-                ? $"Кэш лимитов устарел: {(int)age.TotalMinutes}м назад."
+                ? $"Кэш лимитов устарел: {FormatAge(age)} назад."
                 : "Лимиты из platform.xiaomimimo.com";
             return status;
         }

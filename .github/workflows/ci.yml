@@ -23,6 +23,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Build
         run: |
           dotnet build host/AiLimitsExtension.csproj -c Release
@@ -30,4 +33,6 @@ jobs:
       - name: Test
         run: |
           dotnet run --project tests/AiLimitsExtension.Tests -c Release
-          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Host tests failed' }
+          node --test tests/ui.test.js
+          if ($LASTEXITCODE -ne 0) { throw 'UI tests failed' }

@@ -1,7 +1,7 @@
 {
   "id": "terminalv.ai-limits",
   "name": "AI Limits",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "apiVersion": 1,
   "updateUrl": "https://github.com/XYphrodite/terminalv-ai-limits/releases/latest/download",
   "description": "Лимиты и доступность AI-сервисов: Claude, Codex, Grok, agy, MiMo, Kimi, Muse. Показывает истёкший OAuth и устаревший кэш.",
