@@ -3,8 +3,10 @@ import test from "node:test";
 import {
   SERVICE_GROUPS,
   activate,
+  formatRemainingPercent,
   groupServices,
   isServiceExhausted,
+  remainingPercent,
   serviceGroupId,
   servicePriority,
   serviceTone,
@@ -175,10 +177,23 @@ test("ai-limits renders collapsible groups, preserves collapsed state, and keeps
       ["available", "exhausted", "stale", "unauth"]
     );
 
+    const availableCard = list.children[0].children[1].children[0];
+    const agyRow = availableCard.children.find(ch => ch.className.includes("ai-limit"));
+    assert.equal(agyRow.className, "ai-limit", "80% remaining is healthy (no warn/danger)");
+    assert.ok(agyRow.children[0].children[1].textContent.startsWith("ост. 80%"), "displays remaining percentage");
+    assert.equal(agyRow.children[1].children[0].style.width, "80%", "battery bar width matches remaining %");
+
+    const exhaustedCard = list.children[1].children[1].children[0];
+    const grokRow = exhaustedCard.children.find(ch => ch.className.includes("ai-limit"));
+    assert.equal(grokRow.className, "ai-limit danger", "0% remaining gets danger tone");
+    assert.ok(grokRow.children[0].children[1].textContent.startsWith("ост. 0%"), "exhausted bar shows 0% left");
+    assert.equal(grokRow.children[1].children[0].style.width, "0%", "exhausted bar is empty");
+
     const staleCard = list.children[2].children[1].children[0];
     assert.ok(staleCard.classList.contains("ai-card-stale"), "stale card marks cached limit rows");
     const staleRows = staleCard.children.filter(ch => ch.className.includes("ai-limit"));
     assert.equal(staleRows.length, 1, "stale card renders non-expired bars and omits expired bars");
+    assert.ok(staleRows[0].children[0].children[1].textContent.startsWith("ост. 75%"), "25% used renders 75% left");
 
     const unauthSection = list.children[3];
     const unauthToggle = unauthSection.children[0];
@@ -225,6 +240,25 @@ test("ai-limits renders collapsible groups, preserves collapsed state, and keeps
     assert.equal(actionBtn.textContent, "Подключить квоты");
     actionBtn.click();
     assert.ok(invoked.includes("connectMimo"), "clicking inline button invokes connectMimo");
+
+    changedHandler({
+      ...state,
+      services: [
+        {
+          id: "codex",
+          name: "Codex",
+          installed: true,
+          authenticated: true,
+          authOk: true,
+          limits: [{ id: "5h", title: "5 часов", usedPercent: 65, resetsAt: future }]
+        }
+      ]
+    });
+    const warnCard = list.children[0].children[1].children[0];
+    const warnRow = warnCard.children.find(ch => ch.className.includes("ai-limit"));
+    assert.equal(warnRow.className, "ai-limit warn", "35% remaining gets warn class");
+    assert.ok(warnRow.children[0].children[1].textContent.startsWith("ост. 35%"), "65% used shows 35% left");
+    assert.equal(warnRow.children[1].children[0].style.width, "35%", "warn bar width matches remaining %");
 
     changedHandler({ ...state, services: state.services.filter(s => s.id !== "agy") });
     assert.equal(badgeValue, "0", "panel badge shows 0 when no services are in 'Лимиты есть'");
@@ -308,4 +342,18 @@ test("ai-limits keeps multi-pool service in 'Лимиты есть' when only on
   assert.equal(isServiceExhausted(grokOnly), true, "primary limit reached");
   assert.equal(serviceTone(grokOnly), "exhausted", "tone is exhausted (red)");
   assert.equal(serviceGroupId(grokOnly), "exhausted", "grok belongs in 'Лимитов нет'");
+});
+
+test("ai-limits converts usedPercent to clamped remaining percentages with explicit labels", () => {
+  assert.equal(remainingPercent(0), 100);
+  assert.equal(remainingPercent(37.4), 62.6);
+  assert.equal(remainingPercent(100), 0);
+  assert.equal(remainingPercent(120), 0);
+  assert.equal(remainingPercent(-5), 100);
+  assert.equal(remainingPercent(null), null);
+
+  assert.equal(formatRemainingPercent(100), "ост. 100%");
+  assert.equal(formatRemainingPercent(0.3), "ост. 1%");
+  assert.equal(formatRemainingPercent(0), "ост. 0%");
+  assert.equal(formatRemainingPercent(null), "");
 });

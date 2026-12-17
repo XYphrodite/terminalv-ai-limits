@@ -135,6 +135,13 @@ try
         var freeWithPct = Providers.ParseGrokQuota(freeWithPctDoc.RootElement, authDoc.RootElement, null, now);
         Assert(!freeWithPct.QuotaUnavailable && freeWithPct.Limits.Count == 1 && freeWithPct.Limits[0].UsedPercent == 42.5,
             "Free tier with explicit creditUsagePercent must render the real bar");
+
+        using var onDemandDoc = JsonDocument.Parse("""
+            {"config":{"creditUsagePercent":100,"onDemandCap":{"val":5000},"onDemandUsed":{"val":500},"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-17T00:00:00+00:00"}},"subscription_tier":"SuperGrok"}
+            """);
+        var onDemand = Providers.ParseGrokQuota(onDemandDoc.RootElement, authDoc.RootElement, null, now);
+        var od = onDemand.Limits.Single(l => l.Id == "on_demand");
+        Assert(od.Title == "Доп. лимит ($45/$50)" && od.UsedPercent == 10.0, $"Unexpected on-demand title: {od.Title}");
     });
 
     Check("agy persists last limits in storage and keeps showing them when a later poll fails after restart", () =>

@@ -1013,10 +1013,11 @@ internal static class Providers
             var onDemandUsed = ReadCentDollars(config, "onDemandUsed") ?? 0;
             if (onDemandCap is double cap && cap > 0)
             {
+                var onDemandRemaining = Math.Max(0, cap - onDemandUsed);
                 limits.Add(new LimitWindow
                 {
                     Id = "on_demand",
-                    Title = $"Доп. лимит (${onDemandUsed:0.##}/${cap:0.##})",
+                    Title = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Доп. лимит (${onDemandRemaining:0.##}/${cap:0.##})"),
                     Used = onDemandUsed,
                     Limit = cap,
                     UsedPercent = Math.Round(onDemandUsed / cap * 100.0, 1),

@@ -16,10 +16,23 @@ function formatReset(iso) {
   return `через ${label}`;
 }
 
-function percentClass(value) {
-  if (value == null) return "";
-  if (value >= 85) return "ai-limit danger";
-  if (value >= 60) return "ai-limit warn";
+export function remainingPercent(usedPercent) {
+  if (usedPercent == null || Number.isNaN(Number(usedPercent))) return null;
+  return Math.max(0, Math.min(100, 100 - Number(usedPercent)));
+}
+
+export function formatRemainingPercent(remaining) {
+  if (remaining == null) return "";
+  const rounded = Math.round(remaining);
+  // Keep a non-exhausted bar (<100% used) strictly above 0% so "ост. 0%" only appears when exhausted.
+  const display = remaining > 0 && rounded === 0 ? 1 : rounded;
+  return `ост. ${display}%`;
+}
+
+function percentClass(remaining) {
+  if (remaining == null) return "";
+  if (remaining <= 15) return "ai-limit danger";
+  if (remaining <= 40) return "ai-limit warn";
   return "ai-limit";
 }
 
@@ -327,14 +340,15 @@ export async function activate(api) {
     }
 
     for (const limit of activeLimits(service)) {
+      const remaining = remainingPercent(limit.usedPercent);
       const row = doc.createElement("div");
-      row.className = percentClass(limit.usedPercent);
+      row.className = percentClass(remaining);
       const label = doc.createElement("div");
       label.className = "ai-limit-label";
       const left = doc.createElement("span");
       left.textContent = limit.title;
       const right = doc.createElement("span");
-      const pct = limit.usedPercent != null ? `${Math.round(limit.usedPercent)}%` : "";
+      const pct = formatRemainingPercent(remaining);
       const reset = formatReset(limit.resetsAt);
       right.textContent = [pct, reset].filter(Boolean).join(" · ");
       label.append(left, right);
@@ -342,7 +356,7 @@ export async function activate(api) {
       const bar = doc.createElement("div");
       bar.className = "ai-bar";
       const fill = doc.createElement("i");
-      fill.style.width = `${Math.max(0, Math.min(100, limit.usedPercent ?? 0))}%`;
+      fill.style.width = `${remaining ?? 0}%`;
       bar.append(fill);
       row.append(label, bar);
       card.append(row);
