@@ -118,7 +118,7 @@ internal static partial class Providers
                 var start = end.AddDays(-30);
                 using var request = new HttpRequestMessage(HttpMethod.Post, "https://openrouter.ai/api/v1/analytics/query");
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", managementKey.Trim());
-                request.Content = new StringContent(JsonSerializer.Serialize(new { metrics = new[] { "tokens_total", "tokens_prompt", "tokens_completion" }, dimensions = Array.Empty<string>(), time_range = new { start = start.ToString("O"), end = end.ToString("O") } }), Encoding.UTF8, "application/json");
+                request.Content = new StringContent(JsonSerializer.Serialize(new { metrics = new[] { "tokens_total", "tokens_prompt", "tokens_completion" }, dimensions = Array.Empty<string>(), time_range = new { start = start.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), end = end.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) } }), Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     status.Detail += (int)response.StatusCode is 401 or 403 ? " Ключ Management API отклонён (нужен management key)." : $" Аналитика токенов недоступна: HTTP {(int)response.StatusCode}.";

@@ -320,6 +320,7 @@ sealed class AnalyticsHandler : System.Net.Http.HttpMessageHandler
             var body = doc.RootElement;
             if (body.GetProperty("dimensions").GetArrayLength() != 0 || body.GetProperty("metrics").GetArrayLength() != 3) throw new Exception("Bad analytics dimensions or metrics");
             var range = body.GetProperty("time_range");
+            if (range.GetProperty("start").GetString() != "2026-12-01T09:34:56Z" || range.GetProperty("end").GetString() != "2026-12-31T09:34:56Z") throw new Exception("Analytics timestamps must be ISO UTC with Z and no fractional seconds");
             var start = DateTimeOffset.Parse(range.GetProperty("start").GetString()!);
             var end = DateTimeOffset.Parse(range.GetProperty("end").GetString()!);
             if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || end - start != TimeSpan.FromDays(30) || end != DateTimeOffset.Parse("2026-12-31T09:34:56Z")) throw new Exception("Bad time range");
