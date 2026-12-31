@@ -207,6 +207,23 @@ try
         Assert(!JsonSerializer.Serialize(result).Contains("fixture-key"), "Secret must not appear in status");
     });
 
+    Check("OpenRouter shows exact free daily requests without changing paid limits", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":4,\"limit\":10,\"free_model_daily_requests\":{\"used\":12,\"limit\":50,\"remaining\":38}}}"));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.Detail!.Contains("Бесплатные модели") && result.Detail.Contains("12/50") && result.Detail.Contains("38"), "Expected free request counts");
+        Assert(result.Limits.Count == 1 && result.Limits[0].Id == "key_limit", "Free quota must not mark paid service exhausted");
+    });
+    Check("OpenRouter ignores missing or invalid free daily requests", () =>
+    {
+        foreach (var quota in new[] { "null", "{}", "{\"used\":-1,\"limit\":50,\"remaining\":51}", "{\"used\":12,\"limit\":50,\"remaining\":99}", "{\"used\":\"12\",\"limit\":50,\"remaining\":38}" })
+        {
+            using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":4,\"limit\":10,\"free_model_daily_requests\":" + quota + "}}"));
+            var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+            Assert(result.AuthOk && !result.Detail!.Contains("Бесплатные модели"), "Invalid free quota must not fabricate counts or break auth");
+        }
+    });
+
     Check("OpenRouter handles unlimited keys and credits errors without inventing balance", () =>
     {
         using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":2,\"limit\":null}}", System.Net.HttpStatusCode.Forbidden));

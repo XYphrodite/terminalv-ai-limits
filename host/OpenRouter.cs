@@ -102,6 +102,10 @@ internal static partial class Providers
                 }
             }
             catch { /* The key may be valid even when credits are unavailable. */ }
+            if (data.TryGetProperty("free_model_daily_requests", out var free) && free.ValueKind == JsonValueKind.Object
+                && OpenRouterCount(free, "used") is long freeUsed && OpenRouterCount(free, "limit") is long freeLimit
+                && OpenRouterCount(free, "remaining") is long freeRemaining && freeUsed <= freeLimit && freeRemaining == freeLimit - freeUsed)
+                status.Detail += $" Бесплатные модели: {freeUsed}/{freeLimit} запросов за день, осталось {freeRemaining}.";
         }
         catch
         {
@@ -152,6 +156,9 @@ internal static partial class Providers
         if (!long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number < 0) throw new JsonException();
         return number;
     }
+
+    static long? OpenRouterCount(JsonElement data, string name)
+        => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) && number >= 0 ? number : null;
 
     static double? OpenRouterNumber(JsonElement data, string name)
         => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
