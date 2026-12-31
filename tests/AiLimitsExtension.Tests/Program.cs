@@ -197,6 +197,82 @@ try
         }
     });
 
+    Check("OpenRouter reports account credits separately from key spending", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler());
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.AuthOk && result.Detail!.Contains("$7") && result.Detail.Contains("токен"), "Expected real credit balance and token availability detail");
+        var limit = result.Limits.Single();
+        Assert(limit.Used == 4 && limit.Limit == 10 && limit.UsedPercent == 40 && limit.Title.Contains("ключ"), "Key cap must be labeled separately from balance");
+        Assert(!JsonSerializer.Serialize(result).Contains("fixture-key"), "Secret must not appear in status");
+    });
+
+    Check("OpenRouter handles unlimited keys and credits errors without inventing balance", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":2,\"limit\":null}}", System.Net.HttpStatusCode.Forbidden));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.AuthOk && result.Limits.Count == 0 && result.Detail!.Contains("Баланс недоступен"), "No credit balance or synthetic limit should be shown");
+    });
+    Check("OpenRouter rejects invalid key without leaking response or requesting credits", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("fixture-key", System.Net.HttpStatusCode.OK, System.Net.HttpStatusCode.Unauthorized));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(!result.AuthOk && result.Limits.Count == 0 && !JsonSerializer.Serialize(result).Contains("fixture-key"), "Invalid credentials must be safely reported");
+    });
+
+    Check("OpenRouter shows small spending accurately and distinguishes free-tier credits", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":0.00037024,\"limit\":5,\"is_free_tier\":true}}", creditsBody: "{\"data\":{\"total_credits\":0,\"total_usage\":0.001366384}}"));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.Detail!.Contains("0.00037024"), "Small charges must not be rounded to zero");
+        Assert(!result.Detail.Contains("Баланс кредитов: $-"), "Free-tier usage must not be presented as a negative balance");
+    });
+    Check("OpenRouter connection failures are not reported as expired credentials", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{}", keyStatus: System.Net.HttpStatusCode.ServiceUnavailable));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.Authenticated && result.AuthOk && result.LimitsStale, "An unavailable service must not imply expired credentials");
+    });
+    Check("OpenRouter missing configuration is not reported as an uninstalled CLI", () =>
+    {
+        var result = Providers.OpenRouter(null, DateTimeOffset.UtcNow);
+        Assert(result.Installed && !result.Authenticated && result.Detail!.Contains("OPENROUTER_API_KEY"), "No CLI is required; report missing configuration");
+    });
+    Check("OpenRouter explains missing management key without changing inference status", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new OpenRouterHandler());
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
+        Assert(result.AuthOk && result.Detail!.Contains("OPENROUTER_MANAGEMENT_API_KEY"), "Expected separate management key guidance");
+    });
+    Check("OpenRouter analytics returns account tokens for UTC rolling 30 days", () =>
+    {
+        var now = DateTimeOffset.Parse("2026-12-31T12:34:56+03:00");
+        using var http = new System.Net.Http.HttpClient(new AnalyticsHandler());
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", now, "management-fixture").GetAwaiter().GetResult();
+        Assert(result.Detail!.Contains("6331") && result.Detail.Contains("4000") && result.Detail.Contains("2331") && result.Detail.Contains("UTC") && result.Detail.Contains("области доступа"), "Expected scoped token totals and UTC period");
+        Assert(!JsonSerializer.Serialize(result).Contains("management-fixture"), "Management key leaked");
+    });
+    Check("OpenRouter rejects forbidden management key without exposing secrets", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new AnalyticsHandler(System.Net.HttpStatusCode.Forbidden, "management-fixture"));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.Parse("2026-12-31T09:34:56Z"), "management-fixture").GetAwaiter().GetResult();
+        Assert(result.AuthOk && result.Detail!.Contains("Management API") && result.Detail.Contains("отклонён") && !JsonSerializer.Serialize(result).Contains("management-fixture"), "Rejected management key must not affect inference auth or leak response");
+    });
+    Check("OpenRouter refuses truncated analytics", () =>
+    {
+        using var http = new System.Net.Http.HttpClient(new AnalyticsHandler(body: "{\"data\":{\"data\":[{\"tokens_total\":\"6331\",\"tokens_prompt\":4000,\"tokens_completion\":2331}],\"metadata\":{\"truncated\":true}}}"));
+        var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.Parse("2026-12-31T09:34:56Z"), "management-fixture").GetAwaiter().GetResult();
+        Assert(result.Detail!.Contains("усечена") && !result.Detail.Contains("6331"), "Truncated analytics must not report totals");
+    });
+    Check("OpenRouter refuses empty or malformed analytics rather than invent zero", () =>
+    {
+        foreach (var body in new[] { "{\"data\":{\"data\":[],\"metadata\":{\"truncated\":false}}}", "{\"data\":{\"data\":[{\"tokens_total\":0}],\"metadata\":{\"truncated\":false}}}", "{\"data\":{\"data\":[{\"tokens_total\":0,\"tokens_prompt\":0,\"tokens_completion\":0}]}}" })
+        {
+            using var http = new System.Net.Http.HttpClient(new AnalyticsHandler(body: body));
+            var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.Parse("2026-12-31T09:34:56Z"), "management-fixture").GetAwaiter().GetResult();
+            Assert(result.Detail!.Contains("недоступна") && !result.Detail.Contains("всего 0"), "Incomplete analytics must be unavailable");
+        }
+    });
     Console.WriteLine($"Passed {checks} AI Limits checks.");
     return 0;
 }
@@ -207,6 +283,52 @@ finally
 
 void Check(string name, Action action) { action(); checks++; Console.WriteLine("PASS " + name); }
 static void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
+
+sealed class OpenRouterHandler : System.Net.Http.HttpMessageHandler
+{
+    readonly string _keyBody, _creditsBody;
+    readonly System.Net.HttpStatusCode _creditsStatus, _keyStatus;
+    public OpenRouterHandler(string keyBody = "{\"data\":{\"usage\":4,\"limit\":10}}", System.Net.HttpStatusCode creditsStatus = System.Net.HttpStatusCode.OK, System.Net.HttpStatusCode keyStatus = System.Net.HttpStatusCode.OK, string creditsBody = "{\"data\":{\"total_credits\":20,\"total_usage\":13}}")
+        => (_keyBody, _creditsStatus, _keyStatus, _creditsBody) = (keyBody, creditsStatus, keyStatus, creditsBody);
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken token)
+    {
+        if (request.Headers.Authorization?.ToString() != "Bearer fixture-key") throw new Exception("Missing authorization");
+        var isKey = request.RequestUri!.AbsolutePath == "/api/v1/auth/key";
+        if (!isKey && request.RequestUri.AbsolutePath != "/api/v1/credits") throw new Exception("Unexpected endpoint");
+        if (!isKey && _keyStatus != System.Net.HttpStatusCode.OK) throw new Exception("Credits called after auth failure");
+        var body = isKey ? _keyBody : _creditsBody;
+        return Task.FromResult(new System.Net.Http.HttpResponseMessage(isKey ? _keyStatus : _creditsStatus) { Content = new System.Net.Http.StringContent(body) });
+    }
+}
+
+sealed class AnalyticsHandler : System.Net.Http.HttpMessageHandler
+{
+    readonly System.Net.HttpStatusCode _status;
+    readonly string _body;
+    public AnalyticsHandler(System.Net.HttpStatusCode status = System.Net.HttpStatusCode.OK, string? body = null)
+    {
+        _status = status;
+        _body = body ?? "{\"data\":{\"data\":[{\"tokens_total\":\"6331\",\"tokens_prompt\":4000,\"tokens_completion\":\"2331\"}],\"metadata\":{\"truncated\":false}}}";
+    }
+    protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken token)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        if (path == "/api/v1/analytics/query")
+        {
+            if (request.Method != System.Net.Http.HttpMethod.Post || request.Headers.Authorization?.ToString() != "Bearer management-fixture") throw new Exception("Bad analytics authorization or method");
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var body = doc.RootElement;
+            if (body.GetProperty("dimensions").GetArrayLength() != 0 || body.GetProperty("metrics").GetArrayLength() != 3) throw new Exception("Bad analytics dimensions or metrics");
+            var range = body.GetProperty("time_range");
+            var start = DateTimeOffset.Parse(range.GetProperty("start").GetString()!);
+            var end = DateTimeOffset.Parse(range.GetProperty("end").GetString()!);
+            if (start.Offset != TimeSpan.Zero || end.Offset != TimeSpan.Zero || end - start != TimeSpan.FromDays(30) || end != DateTimeOffset.Parse("2026-12-31T09:34:56Z")) throw new Exception("Bad time range");
+            return new(_status) { Content = new System.Net.Http.StringContent(_body) };
+        }
+        if (request.Headers.Authorization?.ToString() != "Bearer fixture-key") throw new Exception("Bad inference authorization");
+        return new(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(path.EndsWith("/key") ? "{\"data\":{\"usage\":4,\"limit\":10}}" : "{\"data\":{\"total_credits\":20,\"total_usage\":13}}") };
+    }
+}
 
 sealed class MemoryStorage : IExtensionStorage
 {

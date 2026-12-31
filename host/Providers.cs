@@ -47,8 +47,8 @@ internal sealed class ServiceStatus
     public DateTimeOffset CheckedAt { get; set; }
 }
 
-/// <summary>Reads local CLI state files. No network calls, no secrets leave the host.</summary>
-internal static class Providers
+/// <summary>Collects local CLI status and background provider quota snapshots.</summary>
+internal static partial class Providers
 {
     public static ServiceStatus[] Collect(IReadOnlyDictionary<string, string> overrides)
     {
@@ -61,7 +61,8 @@ internal static class Providers
             Guard("agy", "agy", () => Agi(overrides, now), now),
             Guard("mimo", "MiMo", () => Mimo(overrides, now), now),
             Guard("kimi", "Kimi", () => Kimi(overrides, now), now),
-            Guard("muse", "Muse", () => Muse(overrides, now), now)
+            Guard("muse", "Muse", () => Muse(overrides, now), now),
+            OpenRouter(Environment.GetEnvironmentVariable("OPENROUTER_API_KEY"), now)
         ];
         return SortByActivity(items, now);
     }
