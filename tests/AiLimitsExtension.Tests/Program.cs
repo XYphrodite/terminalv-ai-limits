@@ -211,8 +211,9 @@ try
     {
         using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":4,\"limit\":10,\"free_model_daily_requests\":{\"used\":12,\"limit\":50,\"remaining\":38}}}"));
         var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
-        Assert(result.Detail!.Contains("Бесплатные модели") && result.Detail.Contains("12/50") && result.Detail.Contains("38"), "Expected free request counts");
-        Assert(result.Limits.Count == 1 && result.Limits[0].Id == "key_limit", "Free quota must not mark paid service exhausted");
+        var free = result.Limits.Single(l => l.Id == "free_daily_requests");
+        Assert(free.Used == 12 && free.Limit == 50 && free.UsedPercent == 24 && free.Title.Contains("12/50"), "Expected exact free request counts and percentage");
+        Assert(result.Limits.Any(l => l.Id == "key_limit"), "Paid key limit remains independent");
     });
     Check("OpenRouter ignores missing or invalid free daily requests", () =>
     {
@@ -220,7 +221,7 @@ try
         {
             using var http = new System.Net.Http.HttpClient(new OpenRouterHandler("{\"data\":{\"usage\":4,\"limit\":10,\"free_model_daily_requests\":" + quota + "}}"));
             var result = Providers.FetchOpenRouterAsync(http, "fixture-key", DateTimeOffset.UtcNow).GetAwaiter().GetResult();
-            Assert(result.AuthOk && !result.Detail!.Contains("Бесплатные модели"), "Invalid free quota must not fabricate counts or break auth");
+            Assert(result.AuthOk && !result.Limits.Any(l => l.Id == "free_daily_requests"), "Invalid free quota must not fabricate counts or break auth");
         }
     });
 

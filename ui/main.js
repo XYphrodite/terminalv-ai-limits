@@ -53,7 +53,8 @@ function limitPool(limit) {
 }
 
 export function isServiceExhausted(service) {
-  const active = activeLimits(service);
+  // Free-model quota does not tell us whether paid OpenRouter models are usable.
+  const active = activeLimits(service).filter(limit => !(service.id === "openrouter" && limit.id === "free_daily_requests"));
   if (active.length === 0) return false;
   const pools = new Map();
   for (const limit of active) {

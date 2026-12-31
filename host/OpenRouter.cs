@@ -105,7 +105,7 @@ internal static partial class Providers
             if (data.TryGetProperty("free_model_daily_requests", out var free) && free.ValueKind == JsonValueKind.Object
                 && OpenRouterCount(free, "used") is long freeUsed && OpenRouterCount(free, "limit") is long freeLimit
                 && OpenRouterCount(free, "remaining") is long freeRemaining && freeUsed <= freeLimit && freeRemaining == freeLimit - freeUsed)
-                status.Detail += $" Бесплатные модели: {freeUsed}/{freeLimit} запросов за день, осталось {freeRemaining}.";
+                status.Limits.Add(new LimitWindow { Id = "free_daily_requests", Title = $"Бесплатные модели ({freeUsed}/{freeLimit} за день)", Used = freeUsed, Limit = freeLimit, UsedPercent = freeLimit == 0 ? 100 : Math.Round((double)freeUsed / freeLimit * 100, 1) });
         }
         catch
         {

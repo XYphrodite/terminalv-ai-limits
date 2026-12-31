@@ -260,6 +260,19 @@ test("ai-limits renders collapsible groups, preserves collapsed state, and keeps
     assert.ok(warnRow.children[0].children[1].textContent.startsWith("ост. 35%"), "65% used shows 35% left");
     assert.equal(warnRow.children[1].children[0].style.width, "35%", "warn bar width matches remaining %");
 
+    changedHandler({
+      ...state,
+      services: [{ id: "openrouter", name: "OpenRouter", installed: true, authenticated: true, authOk: true,
+        limits: [{ id: "key_limit", title: "Лимит ключа ($)", usedPercent: 10 },
+          { id: "free_daily_requests", title: "Бесплатные модели (50/50 за день)", usedPercent: 100 }] }]
+    });
+    const openRouterCard = list.children[0].children[1].children[0];
+    const openRouterRows = openRouterCard.children.filter(ch => ch.className.includes("ai-limit"));
+    assert.equal(openRouterRows.length, 2, "OpenRouter renders separate paid and free bars");
+    assert.equal(openRouterRows[1].children[0].children[0].textContent, "Бесплатные модели (50/50 за день)");
+    assert.equal(openRouterRows[1].children[1].children[0].style.width, "0%");
+    assert.equal(badgeValue, "1", "exhausting free requests does not mark paid service exhausted");
+
     changedHandler({ ...state, services: state.services.filter(s => s.id !== "agy") });
     assert.equal(badgeValue, "0", "panel badge shows 0 when no services are in 'Лимиты есть'");
   } finally {
@@ -326,6 +339,14 @@ test("ai-limits keeps multi-pool service in 'Лимиты есть' when only on
   assert.equal(isServiceExhausted(grokWithOnDemand), false, "on-demand is still available");
   assert.equal(serviceTone(grokWithOnDemand), "limited", "tone is limited (orange)");
   assert.equal(serviceGroupId(grokWithOnDemand), "available", "grok belongs in 'Лимиты есть'");
+
+  const openRouterFreeOnly = { id: "openrouter", installed: true, authenticated: true, authOk: true,
+    limits: [{ id: "free_daily_requests", usedPercent: 100 }] };
+  assert.equal(isServiceExhausted(openRouterFreeOnly), false, "free requests alone do not describe paid availability");
+  assert.equal(serviceTone(openRouterFreeOnly), "limited");
+  assert.equal(serviceGroupId(openRouterFreeOnly), "available");
+  const openRouterKeyExhausted = { ...openRouterFreeOnly, limits: [...openRouterFreeOnly.limits, { id: "key_limit", usedPercent: 100 }] };
+  assert.equal(isServiceExhausted(openRouterKeyExhausted), true, "exhausted key cap blocks the service");
 
   // grok: primary 7d is 100%, no on-demand
   const grokOnly = {
